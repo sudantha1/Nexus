@@ -19,6 +19,9 @@ jobs:
         with:
           gradle-version: '8.9'
       - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 'latest'
+          accept-android-sdk-licenses: true
       - name: Lint and tests
         run: gradle --no-daemon lintDebug testDebugUnitTest
       - name: Build debug and release APKs
