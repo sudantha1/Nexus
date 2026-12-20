@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nexus</string>
+    <string name="media_channel_name">Media Playback</string>
+    <string name="media_channel_desc">Background audio and video controls for active web tabs</string>
+    <string name="download_channel_name">Downloads</string>
+    <string name="download_channel_desc">File download progress and completion alerts</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_next">Next</string>
+    <string name="action_stop">Stop</string>
+    <string name="pip_play_pause">Play or Pause</string>
+    <string name="pip_next">Next Track</string>
+</resources>

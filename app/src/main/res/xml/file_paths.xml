@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="snapshots"
+        path="snapshots/" />
+    <files-path
+        name="downloads_internal"
+        path="downloads/" />
+    <cache-path
+        name="exports"
+        path="exports/" />
+    <external-path
+        name="external_downloads"
+        path="Download/" />
+</paths>
