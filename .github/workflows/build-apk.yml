@@ -18,10 +18,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 'latest'
-          accept-android-sdk-licenses: true
+      # GitHub's ubuntu-latest image provides Android SDK and accepted SDK licenses.
+      - name: Verify Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          test -n "$ANDROID_HOME"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" || find "$ANDROID_HOME/cmdline-tools" -maxdepth 2 -name sdkmanager -type f -print -quit | grep -q sdkmanager
       - name: Lint and tests
         run: gradle --no-daemon lintDebug testDebugUnitTest
       - name: Build debug and release APKs
