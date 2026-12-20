@@ -24,10 +24,10 @@ jobs:
           echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
           test -n "$ANDROID_HOME"
           test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" || find "$ANDROID_HOME/cmdline-tools" -maxdepth 2 -name sdkmanager -type f -print -quit | grep -q sdkmanager
-      - name: Lint and tests
-        run: gradle --no-daemon lintDebug testDebugUnitTest
       - name: Build debug and release APKs
         run: gradle --no-daemon assembleDebug assembleRelease
+      - name: Lint and unit tests
+        run: gradle --no-daemon lintDebug testDebugUnitTest
       - name: APK sizes
         shell: bash
         run: |
