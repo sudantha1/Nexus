@@ -1,0 +1,200 @@
+name: Build & Verify Nexus APKs
+
+on:
+  push:
+    branches:
+      - main
+      - "**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Lint, Unit Test & Build APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle with build caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
+
+      - name: Run Android Lint & JVM Unit Tests
+        run: ./gradlew lintDebug testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Prepare Release Signing Keystore (if secrets present)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/nexus-release.jks"
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > "$KEYSTORE_FILE"
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected; building production-signed Release APK."
+          else
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; building R8-shrunk unsigned + debug-signed fallback Release APKs."
+          fi
+
+      - name: Build Release APK (Signed or Fallback)
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk dist/nexus-debug.apk
+
+          if [ "${{ steps.signing.outputs.has_secrets }}" = "true" ]; then
+            ./gradlew assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk dist/nexus-release-signed.apk
+          else
+            # 1. Unsigned R8-minified release APK ready for external apksigner
+            ./gradlew assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/nexus-release-unsigned.apk
+
+            # 2. Installable fallback-signed R8-minified release APK
+            FALLBACK_DEBUG_SIGN_RELEASE=true ./gradlew assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk dist/nexus-release-fallback-signed.apk
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/nexus-release.jks"
+
+      - name: Download baseline APK size metrics from previous main build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p baseline_metrics
+          ART_ID=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=apk-size-metrics&per_page=10" \
+            --jq '.artifacts | map(select(.expired == false and .workflow_run.head_branch == "main")) | .[0].id // empty')
+          if [ -n "$ART_ID" ]; then
+            gh api "repos/${{ github.repository }}/actions/artifacts/${ART_ID}/zip" > baseline_metrics/metrics.zip
+            unzip -o baseline_metrics/metrics.zip -d baseline_metrics/
+          fi
+
+      - name: Compute & Print APK Size Diffs
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          dist = pathlib.Path("dist")
+          debug_apk = dist / "nexus-debug.apk"
+          release_apk = (dist / "nexus-release-signed.apk")
+          if not release_apk.exists():
+              release_apk = dist / "nexus-release-fallback-signed.apk"
+          unsigned_apk = dist / "nexus-release-unsigned.apk"
+
+          debug_bytes = debug_apk.stat().st_size
+          release_bytes = release_apk.stat().st_size
+          shrink_delta = release_bytes - debug_bytes
+          shrink_pct = (shrink_delta / debug_bytes * 100.0) if debug_bytes else 0.0
+
+          baseline_file = pathlib.Path("baseline_metrics/apk-sizes.json")
+          prev = json.loads(baseline_file.read_text()) if baseline_file.exists() else None
+
+          def fmt_kb(b):
+              return f"{b / 1024:.1f} KB ({b / (1024 * 1024):.2f} MB)"
+
+          def fmt_diff(curr, old):
+              if old is None:
+                  return "Baseline (first recorded run)"
+              d = curr - old
+              pct = (d / old * 100.0) if old else 0.0
+              sign = "+" if d > 0 else ""
+              return f"{sign}{d / 1024:.1f} KB ({sign}{pct:.2f}%)"
+
+          lines = [
+              "## Nexus APK Size Report",
+              "",
+              "| Variant | File | Size | Diff vs Previous `main` |",
+              "| --- | --- | --- | --- |",
+              f"| Debug | `{debug_apk.name}` | {fmt_kb(debug_bytes)} | {fmt_diff(debug_bytes, prev.get('debug_bytes') if prev else None)} |",
+              f"| Release (R8 + Resource Shrinking) | `{release_apk.name}` | {fmt_kb(release_bytes)} | {fmt_diff(release_bytes, prev.get('release_bytes') if prev else None)} |",
+          ]
+          if unsigned_apk.exists():
+              u_bytes = unsigned_apk.stat().st_size
+              lines.append(f"| Release (Unsigned) | `{unsigned_apk.name}` | {fmt_kb(u_bytes)} | — |")
+
+          lines.extend([
+              "",
+              f"**R8 / Resource Shrinking Savings vs Debug:** `{shrink_delta / 1024:.1f} KB ({shrink_pct:.1f}%)`",
+          ])
+
+          report = "\n".join(lines)
+          print(report)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(report + "\n")
+
+          pathlib.Path("dist/apk-sizes.json").write_text(
+              json.dumps({"debug_bytes": debug_bytes, "release_bytes": release_bytes}, indent=2),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-debug-apk
+          path: dist/nexus-debug.apk
+          retention-days: 30
+
+      - name: Upload Release APK Artifact(s)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-release-apk
+          path: |
+            dist/nexus-release-*.apk
+          retention-days: 30
+
+      - name: Upload APK Size Metrics Baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-size-metrics
+          path: dist/apk-sizes.json
+          retention-days: 90
+
+      - name: Upload Lint & Unit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-verification-reports
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14
